@@ -491,3 +491,57 @@ def test_report_and_hint_appear_in_the_right_order(db: str) -> None:
     result = _cli(db, "resume", "run_1", "--env", "dataset=v4")
     assert "Next permitted action" in result.stdout
     assert "--repair" in result.stderr
+
+
+# --- replay verification: stored-version comparison and --upto guard (#31 / #32) --- #
+
+
+def test_replay_confirms_it_matches_the_stored_version(db: str) -> None:
+    """#31: replay must actually compare against the stored version and report it."""
+    _, out, _ = run("--db", db, "replay", "run_1")
+    assert "matches stored version v" in out
+    assert "MISMATCH" not in out
+
+
+def test_replay_reports_no_stored_version_when_none_exists(tmp_path: Path) -> None:
+    """A run with no checkpoint has nothing to compare against, and must say so
+    rather than silently claiming verification it never performed."""
+    path = str(tmp_path / "nover.db")
+    with SQLiteStorage(path) as store:
+        store.create_run(Run(run_id="r2", goal="g"))
+        store.append_event("r2", EventType.RUN_STARTED, {"goal": "g", "total": 1})
+        store.append_event("r2", EventType.WORK_COMPLETED, {"doc": 0})
+    _, out, _ = run("--db", path, "replay", "r2")
+    assert "no stored version to compare against" in out
+
+
+def test_replay_reports_a_real_mismatch(tmp_path: Path) -> None:
+    """#31: a stored version that no longer matches its own event prefix is flagged."""
+    path = str(tmp_path / "mismatch.db")
+    with SQLiteStorage(path) as store:
+        store.create_run(Run(run_id="r3", goal="g"))
+        store.append_event("r3", EventType.RUN_STARTED, {"goal": "g"})
+        store.append_event("r3", EventType.WORK_COMPLETED, {"doc": 1})
+        CheckpointManager(store).checkpoint("r3", trigger="manual")
+        # Tamper the stored version so it disagrees with the (untouched) event log.
+        state = store.latest_version("r3")
+        store.put_version(
+            state.model_copy(update={"progress": state.progress.model_copy(update={"completed": 99})}),
+            reason="tampered",
+        )
+    _, out, _ = run("--db", path, "replay", "r3")
+    assert "MISMATCH" in out
+
+
+def test_replay_upto_excluding_run_start_is_a_clear_error(tmp_path: Path) -> None:
+    """#32: --upto that excludes RUN_STARTED must give a clear message, not a raw
+    ProjectionError."""
+    path = str(tmp_path / "upto.db")
+    with SQLiteStorage(path) as store:
+        store.create_run(Run(run_id="r4", goal="g"))
+        store.append_event("r4", EventType.RUN_STARTED, {"goal": "g"})
+        store.append_event("r4", EventType.WORK_COMPLETED, {"doc": 1})
+    code, _, err = run("--db", path, "replay", "r4", "--upto", "0")
+    assert code == ExitCode.ERROR
+    assert "excludes the RUN_STARTED" in err
+    assert "ProjectionError" not in err

@@ -42,6 +42,24 @@ All notable changes to this project are documented here. The format follows
   opening a fresh slot; ambiguity and the run id plumbing token never match.
   Regression tests mirror each observed drift shape.
 
+- **`continuum replay` claimed to verify against the stored version but never
+  did (issue #31).** The command projected the event log and reported progress,
+  but its docstring promised it would confirm the replayed state matches the
+  stored version. It never read `storage.latest_version(run_id)`, so the claimed
+  check was a silent no-op. `cmd_replay` now compares the state re-projected from
+  the stored version's exact prefix (prefix-closure, so events written after the
+  last checkpoint are not reported as drift) using `state_fingerprint`, and
+  reports `matches stored version vN`, a `MISMATCH` warning, or `no stored
+  version to compare against`. The JSON payload gains `matches_stored_version`.
+
+- **`continuum replay --upto N` crashed with a raw `ProjectionError` when the
+  prefix excluded `RUN_STARTED` (issue #32).** A caller-specified `--upto` that
+  cut off the run's start left a prefix with no goal event, and the command
+  surfaced `ProjectionError: run 'r1' has no goal` instead of explaining that
+  `--upto` had excluded the start. An `--upto` that omits `RUN_STARTED` now
+  exits with a clear message telling the caller to raise `--upto` past the run
+  start or drop it, instead of a projection traceback. Fixes #31 and #32.
+
 - **MCP server fails to connect after a hard-kill (orphaned WAL sidecars).** A
   server process killed with `SIGKILL` cannot run SQLite's WAL cleanup, so it
   leaves `<db>-wal` and `<db>-shm` sidecars behind. On the next launch, opening

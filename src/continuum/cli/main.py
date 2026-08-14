@@ -37,6 +37,7 @@ from continuum.models import ActionStatus, EnvironmentSnapshot, EnvResource, Rec
 from continuum.recovery import RecoveryEngine, render_contract
 from continuum.state.diff import diff_states, render_diff
 from continuum.state.semantic import ProjectionError, project
+from continuum.state.versioning import state_fingerprint
 from continuum.storage import (
     CheckpointNotFound,
     CorruptedRecord,
@@ -513,16 +514,52 @@ def cmd_replay(args: argparse.Namespace, storage: Storage, out: Any, err: Any) -
     # RUN_STARTED", which diagnoses the wrong problem entirely.
     storage.get_run(args.run_id)
     events = storage.read_events(args.run_id, upto=args.upto)
+
+    # An --upto that cuts off the run's start leaves a prefix with no goal event
+    # to project. That is almost always the caller's mistake, not corruption, so
+    # say so instead of surfacing a raw projection error.
+    if args.upto is not None and not any(e.type is EventType.RUN_STARTED for e in events):
+        print(
+            f"replay {args.run_id}: --upto {args.upto} excludes the RUN_STARTED "
+            f"event, so there is no goal to re-derive; raise --upto past the run "
+            f"start or drop it entirely.",
+            file=err,
+        )
+        return ExitCode.ERROR
+
     state = project(args.run_id, events)
+
+    # The stored version was recorded at some earlier prefix. Compare the state
+    # re-projected from exactly that prefix (prefix-closure) rather than the
+    # whole log, so events written after the last checkpoint are not reported as
+    # drift. fingerprint ignores bookkeeping fields (version/created_at/etc).
+    stored = storage.latest_version(args.run_id)
+    if stored is None:
+        match_note = "no stored version to compare against"
+        matches = None
+    else:
+        prefix = storage.read_events(args.run_id, upto=stored.source_sequence)
+        projected = project(args.run_id, prefix)
+        matches = state_fingerprint(projected) == state_fingerprint(stored)
+        if matches:
+            match_note = f"matches stored version v{stored.version}"
+        else:
+            match_note = (
+                f"MISMATCH: stored version v{stored.version} does not match the "
+                f"event prefix it claims to cover"
+            )
+
     payload = {
         "run_id": args.run_id,
         "events_replayed": len(events),
         "completed": state.progress.completed,
         "source_sequence": state.source_sequence,
+        "matches_stored_version": matches,
     }
     text = (
         f"Replayed {len(events)} events -> {state.progress.completed} completed, "
-        f"{len(state.decisions)} decision(s), {len(state.findings)} finding(s)"
+        f"{len(state.decisions)} decision(s), {len(state.findings)} finding(s) "
+        f"({match_note})"
     )
     _emit(payload, text, as_json=args.json, stream=out, palette=getattr(args, "_palette", None))
     return ExitCode.OK
