@@ -231,7 +231,19 @@ class LangGraphAgentAdapter(GenericAgentAdapter):
         if not run_id:
             return {}
 
-        semantic_state = self._extract_semantic_state(state)
+        from continuum.state import ProjectionError
+
+        try:
+            # The event log is authoritative for goal, progress and the
+            # source_sequence cursor. Fold it so the checkpoint actually
+            # short-circuits replay and does not misreport a synthetic,
+            # source_sequence=0 state that contradicts the log.
+            semantic_state = self.manager.project_current(run_id)
+        except ProjectionError:
+            # Fresh run with no RUN_STARTED yet: there is nothing authoritative
+            # to fold, so fall back to the agent-provided extraction.
+            semantic_state = self._extract_semantic_state(state)
+
         self.capture_state(run_id, semantic_state, reason="langgraph checkpoint node")
         return {}
 

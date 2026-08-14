@@ -185,6 +185,61 @@ class TestWithMockedLangGraph:
         result = adapter.checkpoint_node({"no_run_id": True})
         assert result == {}
 
+    def test_checkpoint_node_projects_authoritative_log(
+        self, adapter: Any, store: SQLiteStorage
+    ) -> None:
+        """Regression test for issue #46.
+
+        checkpoint_node used to persist a synthetic SemanticState folded from
+        the untrusted LangGraph state dict, which carried source_sequence=0 and
+        a goal/progress that could contradict the event log. A checkpoint like
+        that misreported state under restore(replay=False) and was a no-op under
+        restore(replay=True) (it replayed the whole log because its cursor was 0).
+        It must instead fold the run's authoritative event log.
+        """
+        from continuum.events import EventType
+        from continuum.models import Origin, Run, RunStatus
+
+        run_id = "run_lg_46"
+        store.create_run(
+            Run(run_id=run_id, goal="real goal", status=RunStatus.STARTED)
+        )
+        store.append_event(
+            run_id,
+            EventType.RUN_STARTED,
+            {"goal": "real goal", "total": 10},
+            source=Origin.DETERMINISTIC,
+        )
+        for _ in range(3):
+            store.append_event(
+                run_id,
+                EventType.WORK_COMPLETED,
+                {"count": 1},
+                source=Origin.DETERMINISTIC,
+            )
+
+        # LangGraph reports different (synthetic) progress than the event log.
+        adapter.checkpoint_node(
+            {
+                "continuum_run_id": run_id,
+                "goal": "synthetic goal",
+                "completed_count": 99,
+                "total_count": 100,
+            }
+        )
+
+        # replay=False returns the authoritative projected state, not the
+        # synthetic one; source_sequence reflects the folded log.
+        off = adapter.manager.restore(run_id, replay=False)
+        assert off.state.goal.description == "real goal"
+        assert off.state.progress.completed == 3
+        assert off.state.source_sequence > 0
+
+        # replay=True short-circuits (no pending work) and also reflects the log.
+        on = adapter.manager.restore(run_id, replay=True)
+        assert on.state.goal.description == "real goal"
+        assert on.state.progress.completed == 3
+
     def test_wrap_tool_deduplicates(self, adapter: Any) -> None:
         adapter.start_run(goal="Tool test", run_id="run_lg_4")
 

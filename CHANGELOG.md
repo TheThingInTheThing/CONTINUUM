@@ -8,6 +8,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`LangGraphAgentAdapter.checkpoint_node` now folds the run's authoritative
+  event log.** It used to persist a synthetic `SemanticState` extracted from the
+  untrusted LangGraph state dict, which carried `source_sequence=0` and could
+  contradict the event log (a fabricated goal/progress). Such a checkpoint
+  misreported state under `restore(replay=False)` and was a no-op under
+  `restore(replay=True)` (it replayed the whole log because its cursor was 0).
+  It now projects the run's real state from its event log (falling back to
+  extraction only for a fresh run with no `RUN_STARTED` yet), so the checkpoint
+  reflects the log and actually short-circuits replay.
+
 - **`OpenAIAgentAdapter` now backfills the `RUN_STARTED` event when it
   provisions a run.** A freshly created OpenAI run used to get a `Run` row with
   no `RUN_STARTED` event, so projection (`restore`/`project`/`replay`) failed
