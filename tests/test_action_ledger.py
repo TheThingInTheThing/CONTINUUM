@@ -210,6 +210,49 @@ def test_an_inline_resolver_can_rescue_an_interrupted_action(
     assert outcome.external_id == "481"
 
 
+def test_an_inline_resolver_persists_its_resolution(ledger: ActionLedger) -> None:
+    """"on_unknown" must settle the durable ledger, not just the return value.
+
+    A resolver that returns a fully-resolved ActionOutcome without calling
+    ledger.reconcile itself used to leave the stored action UNKNOWN, so the
+    next claim re-triggered the resolver (or re-raised UnknownSideEffect) and
+    ledger.pending() kept reporting the action as uncertain.
+    """
+    from continuum.actions.ledger import ActionOutcome, IdempotencyKey
+
+    ledger.claim("github.create_issue", ISSUE)
+    # Push it into UNKNOWN (interrupted with an uncertain outcome).
+    key = idempotency_key("github.create_issue", ISSUE, scope="run_1")
+    ledger.fail(key, "connection lost", certain=False)
+    assert ledger.get(key).status is ActionStatus.UNKNOWN
+
+    def found_it(existing: object) -> ActionOutcome:
+        # Resolution by inspection: the external system confirmed the issue.
+        resolved = existing.model_copy(
+            update={
+                "status": ActionStatus.COMPLETED,
+                "external_id": "481",
+                "result": {"number": 481},
+                "side_effect_uncertain": False,
+            }
+        )
+        return ActionOutcome(
+            key=IdempotencyKey(key), action=resolved, fresh=False
+        )
+
+    outcome = ledger.claim("github.create_issue", ISSUE, on_unknown=found_it)
+    assert not outcome.fresh
+    assert outcome.external_id == "481"
+
+    # The resolution must be durable, not ephemeral.
+    assert ledger.get(key).status is ActionStatus.COMPLETED
+    assert ledger.pending() == []
+    # A later claim (no resolver supplied) must not re-raise or re-resolve.
+    repeat = ledger.claim("github.create_issue", ISSUE)
+    assert not repeat.fresh
+    assert repeat.external_id == "481"
+
+
 # --- reconciliation -------------------------------------------------------- #
 
 

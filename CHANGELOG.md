@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`on_unknown` call-time resolutions now settle the durable ledger.** When
+  `ActionLedger.claim(..., on_unknown=...)` returned a non-None `ActionOutcome`,
+  the resolution was ephemeral: the stored action stayed `UNKNOWN`, so the next
+  claim re-triggered the resolver (or re-raised `UnknownSideEffect`) and
+  `ledger.pending()` / `RecoveryEngine.assess` kept treating the action as
+  uncertain. `claim` now persists the resolved outcome as an `ACTION_RECONCILED`
+  event, so the action is durably settled and a later claim returns the recorded
+  result instead of re-resolving.
+
 - **`continuum_intercept_action` deduplicated on argument formatting, not
   resource identity.** The idempotency key hashes the action type plus the
   caller's raw arguments, so two sessions describing the same operation with

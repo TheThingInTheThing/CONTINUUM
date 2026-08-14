@@ -301,6 +301,12 @@ class ActionLedger:
         if on_unknown is not None:
             resolved = on_unknown(existing)
             if resolved is not None:
+                # A call-time resolution must settle the durable ledger, not just
+                # this one return value. Persist it as a reconciliation so the
+                # action is no longer uncertain: otherwise the next claim (or an
+                # intercept_action or pending()) re-triggers the resolver or the
+                # UnknownSideEffect and RecoveryEngine.assess loops forever.
+                self._record(str(resolved.key), resolved.action, EventType.ACTION_RECONCILED)
                 return resolved
 
         uncertain = existing.model_copy(
