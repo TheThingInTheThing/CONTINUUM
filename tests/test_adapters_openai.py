@@ -221,6 +221,39 @@ class TestWithMockedOpenAIAgents:
         adapter._ensure_run_exists("run_existing_oa", types.SimpleNamespace(name="my-agent"))
         assert store.get_run("run_existing_oa").goal == "preexisting"
 
+    def test_ensure_run_exists_backfills_run_started(
+        self, adapter: Any, store: SQLiteStorage
+    ) -> None:
+        """Regression test for issue #47.
+
+        A freshly provisioned OpenAI run used to get a Run row but no
+        RUN_STARTED event, so projection (restore/project/replay) failed with
+        "no goal: the log never recorded RUN_STARTED" until a checkpoint
+        existed. _ensure_run_exists must backfill the event so the log is
+        valid regardless of checkpoint presence.
+        """
+        import types
+
+        from continuum.events import EventType
+
+        adapter._ensure_run_exists("run_47", types.SimpleNamespace(name="my-agent"))
+        # Simulate a wrapped tool firing before any checkpoint.
+        adapter.intercept_action("run_47", "act.x", lambda: "done", arguments={"k": 1})
+
+        types_seen = [e.type for e in store.read_events("run_47")]
+        assert types_seen[0] is EventType.RUN_STARTED
+
+        # Projection must now succeed without a checkpoint.
+        restored = adapter.manager.restore("run_47", replay=True)
+        assert restored.state.goal.description == "my-agent"
+
+        # Backfill is idempotent: a second call must not duplicate the event.
+        adapter._ensure_run_exists("run_47", types.SimpleNamespace(name="my-agent"))
+        starts = [
+            e for e in store.read_events("run_47") if e.type is EventType.RUN_STARTED
+        ]
+        assert len(starts) == 1
+
     def test_start_run_and_capture_restore(self, adapter: Any) -> None:
         adapter.start_run(goal="OpenAI task", run_id="run_oa_1")
 

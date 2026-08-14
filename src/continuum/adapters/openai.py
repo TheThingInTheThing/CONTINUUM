@@ -56,8 +56,10 @@ from dataclasses import dataclass
 from typing import Any, cast
 
 from continuum.adapters.generic import GenericAgentAdapter
+from continuum.events import EventType
 from continuum.models import (
     EnvironmentSnapshot,
+    Origin,
     SemanticState,
     StateCheckpoint,
 )
@@ -352,6 +354,16 @@ def wrapped_tool(ctx: ToolContext, {", ".join(f"{p.name}: Any = None" for p in p
         checked with an ``is not None`` guard. This is what lets a fresh
         OpenAI agent run auto-provision instead of failing on first contact
         (see issue #21).
+
+        The run row and the ``RUN_STARTED`` event are separate facts. The row
+        alone is enough to write to, but projection (``restore``/``project``/
+        ``replay``) folds the event log and fails with "no goal: the log never
+        recorded RUN_STARTED" without the event. The MCP adapter backfills
+        ``RUN_STARTED`` when the log is empty (``ensure_run``), so do the same
+        here: if the log is still empty after provisioning, append it so the
+        run is valid for projection regardless of whether a checkpoint exists
+        yet. A non-empty log whose first event is not ``RUN_STARTED`` is left
+        alone (never backfilled out of order).
         """
         from continuum.models import Run, RunStatus
 
@@ -361,6 +373,15 @@ def wrapped_tool(ctx: ToolContext, {", ".join(f"{p.name}: Any = None" for p in p
             goal = getattr(agent, "name", "OpenAI agent task")
             run = Run(run_id=run_id, goal=goal, status=RunStatus.STARTED)
             self.storage.create_run(run)
+
+        first = self.storage.read_events(run_id, upto=1)
+        if not first:
+            self.storage.append_event(
+                run_id,
+                EventType.RUN_STARTED,
+                {"goal": getattr(agent, "name", "OpenAI agent task")},
+                source=Origin.DETERMINISTIC,
+            )
 
     def _checkpoint_from_context(
         self,

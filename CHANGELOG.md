@@ -8,6 +8,15 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- **`OpenAIAgentAdapter` now backfills the `RUN_STARTED` event when it
+  provisions a run.** A freshly created OpenAI run used to get a `Run` row with
+  no `RUN_STARTED` event, so projection (`restore`/`project`/`replay`) failed
+  with "no goal: the log never recorded RUN_STARTED" until a checkpoint existed.
+  `_ensure_run_exists` now appends `RUN_STARTED` when the event log is empty,
+  matching the MCP adapter's `ensure_run`, so the log is valid regardless of
+  checkpoint presence. Backfill is idempotent and never misorders an existing
+  log.
+
 - **`on_unknown` call-time resolutions now settle the durable ledger.** When
   `ActionLedger.claim(..., on_unknown=...)` returned a non-None `ActionOutcome`,
   the resolution was ephemeral: the stored action stayed `UNKNOWN`, so the next
